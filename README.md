@@ -16,7 +16,7 @@ IP sem confiança em header bruto, janela fixa e memória limitada.
 
 Bloqueia ao EXCEDER `maxReq` ou `maxFalhas` (a tentativa N+1); a janela não se prolonga a cada acesso. Falhas 401/403/404/429 são sinais, não prova de ataque. Por padrão usa `req.ip` calculado pelo Express ou IP do socket, nunca `X-Forwarded-For` bruto. Configure proxies confiáveis conforme sua topologia. Loja síncrona em memória, teto de 10000 entradas; esgotamento lança erro sem remover bloqueios ativos. Encaminhe erros para tratamento 503 e monitore capacidade. Não há adaptador Redis, atomicidade distribuída ou proteção entre processos; não passe Promises como loja. Reiniciar limpa limites.
 
-Baixe pelo GitHub; não é necessário instalar um pacote homônimo do npm. Para consumir em outro projeto, use uma revisão Git fixada (tag v1.3.0) ou copie o módulo e preserve a licença. Os exemplos abaixo usam importação local após o clone. Node.js 22 ou superior para os testes.
+Baixe pelo GitHub; não é necessário instalar um pacote homônimo do npm. Para consumir em outro projeto, use uma revisão Git fixada (tag v1.4.0) ou copie o módulo e preserve a licença. Os exemplos abaixo usam importação local após o clone. Node.js 22 ou superior para os testes.
 
 Limite de taxa **e** detecção de abuso num só middleware para Express/Connect.
 Sem dependências.
@@ -68,6 +68,7 @@ própria função `chave(req)` (ex.: por usuário autenticado).
 | `bloqueioMs` | `900000` | Duração do bloqueio, em ms. |
 | `loja` | nova `MemoriaTTL()` | Loja síncrona `{ obter, definir }`. |
 | `prefixo` | `''` | Separa instâncias que compartilham a mesma `loja`. Texto sem `:`. |
+| `maxTamanhoChave` | `512` | Teto do tamanho da chave; acima dele, grava o começo mais um resumo SHA-256. |
 | `agora` | `Date.now` | Relógio injetável (testes). |
 | `chave(req)` | `req.ip` | Só no `escudo()`: identidade da origem. |
 | `aoBloquear(req, info)`, `aoErro(erro)` | — | Só no `escudo()`: observadores opcionais. |
@@ -85,6 +86,34 @@ app.post('/login', escudo({ loja, prefixo: 'login', maxReq: 10, maxFalhas: 5 }),
 ```
 
 O padrão `''` grava as chaves `r:<chave>` e `b:<chave>` exatamente como nas versões anteriores. Com prefixo, elas viram `<prefixo>|r:<chave>` e `<prefixo>|b:<chave>`; como o prefixo não aceita `:`, dois prefixos diferentes nunca geram a mesma chave. A capacidade `maxEntradas` de uma loja compartilhada é dividida entre todas as instâncias.
+
+## Alvos distintos (password spraying)
+
+O limite por chave conta tentativas da MESMA chave. Quem testa uma senha comum em muitas contas, uma vez em cada, não estoura nenhum limite por conta. `DetectorDistintos` conta quantos alvos diferentes a mesma origem tocou na janela e avisa ao atingir o `teto`:
+
+```js
+import { escudo, DetectorDistintos } from './src/index.js';
+
+const spraying = new DetectorDistintos({ teto: 20, janelaMs: 10 * 60_000 });
+app.post('/login', escudo({ prefixo: 'login', maxReq: 10, maxFalhas: 5 }), async (req, res) => {
+  const conta = String(req.body?.email ?? '').trim().toLowerCase();
+  if (await autenticar(conta, req.body?.senha)) return entrar(req, res);
+  // Só a tentativa que falhou: muitas pessoas atrás do mesmo NAT entrando nas próprias contas não viram alerta.
+  const { alerta } = spraying.registrar(req.ip, conta || '-');
+  if (alerta) console.warn('spraying suspeito', req.ip);
+  res.status(401).end();
+});
+```
+
+`registrar(origem, alvo)` devolve `{ distintos, alerta }`; `alerta` é `true` só na chamada que atinge o teto, uma vez por janela. A decisão (bloquear, exigir segundo fator, avisar a equipe) fica com você. Registre só as tentativas que falharam, passe o alvo já normalizado e nunca passe senha como alvo. Origem e alvo precisam ser texto não vazio; o contrário gera `TypeError`. Padrões: `janelaMs` 600000, `teto` 20, `maxOrigens` 10000.
+
+Memória: até `maxOrigens` origens com até `teto` alvos cada. Cheio, saem primeiro as janelas vencidas e depois a origem mais antiga, com custo constante por chamada. No pior caso dos padrões são 200 000 alvos de até 556 caracteres, na casa de 200 MB; para e-mails, `maxTamanhoChave: 254` e um `maxOrigens` do tamanho do seu tráfego reduzem esse teto.
+
+Limite: a detecção é por origem. Quem troca de origem a cada tentativa (muitos IPs, uma faixa IPv6, uma botnet) não acumula alvos numa origem só. Combine com limite por conta e segundo fator.
+
+## Teto do tamanho da chave
+
+`maxTamanhoChave` (padrão 512) limita o tamanho da chave gravada na loja, para um identificador enorme vindo do cliente (ex.: um e-mail de login com megabytes passado em `chave(req)`) não ocupar memória proporcional. Acima do teto, a chave vira os primeiros `maxTamanhoChave` caracteres, `#` e o resumo SHA-256 do texto inteiro (base64url, 43 caracteres). Chaves longas diferentes continuam separadas: ninguém soma tentativas na chave de outra pessoa mandando o mesmo começo. Chaves de até 512 caracteres gravam exatamente como antes.
 
 ## Núcleo testável
 
@@ -116,6 +145,10 @@ Código independente inspirado em problemas resolvidos no Nexus, projeto de Rodr
 
 Referência oficial: https://expressjs.com/en/guide/behind-proxies/
 
+
+## Uso prático — 1.4.0
+
+Teto do tamanho da chave com resumo SHA-256 e `DetectorDistintos` para spraying, os dois sem dependência externa e com relógio injetável. O exemplo executável mostra o detector: `node examples/uso.mjs`.
 
 ## Uso prático — 1.2.0
 

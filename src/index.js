@@ -5,10 +5,24 @@
      1) LIMITE DE TAXA  — N requisições por janela, por chave (IP por padrão).
      2) DETECÇÃO DE ABUSO — muitas respostas de falha (401/403/404/429) na janela
         indicam brute force ou varredura de caminhos → bloqueia a chave por um tempo.
+   E um detector à parte (`DetectorDistintos`) para a origem que tenta uma vez em
+   cada uma de muitas contas (password spraying), que o limite por chave não vê.
 
    Loja plugável (padrão: memória com expiração). Núcleo (`Limitador`) é puro e
    determinístico (relógio injetável), então dá para testar sem servidor.
    ============================================================================ */
+import { createHash } from 'node:crypto';
+
+/** Teto do tamanho de chave: além de `max` caracteres, guarda os primeiros `max`
+ *  mais um resumo SHA-256 do texto inteiro. Assim um identificador enorme não
+ *  vira chave enorme na loja, e dois identificadores longos que só diferem no
+ *  fim continuam sendo chaves diferentes (ninguém bloqueia a chave alheia
+ *  mandando "chave da vítima + lixo"). */
+function cortarChave(valor, max) {
+  const s = String(valor);
+  if (s.length <= max) return s;
+  return `${s.slice(0, max)}#${createHash('sha256').update(s).digest('base64url')}`;
+}
 
 /** Loja em memória com expiração por chave. Troque por Redis implementando a
  *  mesma interface SÍNCRONA { obter, definir }. Redis requer outro adaptador
@@ -49,16 +63,17 @@ function espacoDe(prefixo) {
   return prefixo ? `${prefixo}|` : '';
 }
 export class Limitador {
-  constructor({ janelaMs = 60000, maxReq = 100, maxFalhas = 10, bloqueioMs = 900000, loja = new MemoriaTTL(), agora = () => Date.now(), prefixo = '' } = {}) {
-    for (const [nome, valor] of Object.entries({ janelaMs, maxReq, maxFalhas, bloqueioMs })) {
+  constructor({ janelaMs = 60000, maxReq = 100, maxFalhas = 10, bloqueioMs = 900000, loja = new MemoriaTTL(), agora = () => Date.now(), prefixo = '', maxTamanhoChave = 512 } = {}) {
+    for (const [nome, valor] of Object.entries({ janelaMs, maxReq, maxFalhas, bloqueioMs, maxTamanhoChave })) {
       if (!Number.isSafeInteger(valor) || valor < 1) throw new TypeError(`${nome} precisa ser inteiro positivo`);
     }
     if (typeof agora !== 'function' || typeof loja.obter !== 'function' || typeof loja.definir !== 'function') throw new TypeError('loja/relógio inválidos');
     const espaco = espacoDe(prefixo);
-    Object.assign(this, { janelaMs, maxReq, maxFalhas, bloqueioMs, loja, agora, prefixo, _espaco: espaco });
+    Object.assign(this, { janelaMs, maxReq, maxFalhas, bloqueioMs, loja, agora, prefixo, maxTamanhoChave, _espaco: espaco });
   }
-  _kr(chave) { return `${this._espaco}r:${chave}`; }
-  _kb(chave) { return `${this._espaco}b:${chave}`; }
+  _cortar(chave) { return cortarChave(chave, this.maxTamanhoChave); }
+  _kr(chave) { return `${this._espaco}r:${this._cortar(chave)}`; }
+  _kb(chave) { return `${this._espaco}b:${this._cortar(chave)}`; }
   _reg(chave) { return sincrono(this.loja.obter(this._kr(chave), this.agora())) || { reqs: 0, falhas: 0, exp: this.agora() + this.janelaMs }; }
   _salvar(chave, reg) { sincrono(this.loja.definir(this._kr(chave), reg, Math.max(1, reg.exp - this.agora()), this.agora())); }
 
@@ -84,6 +99,66 @@ export class Limitador {
   }
   _bloquear(chave) { sincrono(this.loja.definir(this._kb(chave), this.agora() + this.bloqueioMs, this.bloqueioMs, this.agora())); }
   estaBloqueada(chave) { return !!sincrono(this.loja.obter(this._kb(chave), this.agora())); }
+}
+
+/**
+ * Detector de alvos distintos por origem (password spraying, enumeração de
+ * contas). O limite por chave não vê uma origem que tenta UMA vez em cada uma de
+ * muitas contas; este detector conta quantos alvos diferentes a mesma origem
+ * tocou na janela e avisa quando chega ao `teto`.
+ *
+ * `registrar(origem, alvo)` devolve `{ distintos, alerta }`; `alerta` é true só
+ * na chamada que atinge o teto, uma vez por janela. Guarde o alvo já
+ * normalizado (ex.: e-mail em minúsculas) e nunca passe senha como alvo.
+ * Origem e alvo precisam ser texto não vazio (TypeError, senão): uma origem
+ * ausente não pode virar um balde único "undefined" para todo mundo.
+ * Memória limitada: no máximo `maxOrigens` origens e `teto` alvos por origem.
+ * O Map fica em ordem de abertura da janela (janela fixa e relógio crescente),
+ * então as expiradas saem pela frente e, cheio, sai a mais antiga: custo
+ * amortizado constante por chamada, sem varrer o Map inteiro.
+ */
+export class DetectorDistintos {
+  constructor({ janelaMs = 600000, teto = 20, maxOrigens = 10000, maxTamanhoChave = 512, agora = () => Date.now() } = {}) {
+    for (const [nome, valor] of Object.entries({ janelaMs, teto, maxOrigens, maxTamanhoChave })) {
+      if (!Number.isSafeInteger(valor) || valor < 1) throw new TypeError(`${nome} precisa ser inteiro positivo`);
+    }
+    if (typeof agora !== 'function') throw new TypeError('relógio inválido');
+    Object.assign(this, { janelaMs, teto, maxOrigens, maxTamanhoChave, agora });
+    this.m = new Map();
+  }
+  _texto(valor, nome) {
+    if (typeof valor !== 'string' || valor === '') throw new TypeError(`${nome} precisa ser texto não vazio`);
+    return cortarChave(valor, this.maxTamanhoChave);
+  }
+  _abrir(origem, t) {
+    for (const [k, e] of this.m) { if (e.exp > t) break; this.m.delete(k); }
+    const atual = this.m.get(origem);
+    if (atual && atual.exp > t) return atual;
+    if (atual) this.m.delete(origem); // relógio que voltou no tempo
+    if (this.m.size >= this.maxOrigens) this.m.delete(this.m.keys().next().value);
+    const novo = { alvos: new Set(), alertou: false, exp: t + this.janelaMs };
+    this.m.set(origem, novo);
+    return novo;
+  }
+  /** Chamar a cada tentativa da origem contra um alvo (conta, usuário, recurso). */
+  registrar(origem, alvo) {
+    const t = this.agora();
+    const chaveOrigem = this._texto(origem, 'origem');
+    const chaveAlvo = this._texto(alvo, 'alvo');
+    const reg = this._abrir(chaveOrigem, t);
+    if (reg.alvos.size < this.teto) reg.alvos.add(chaveAlvo);
+    const distintos = reg.alvos.size;
+    const alerta = !reg.alertou && distintos >= this.teto;
+    if (alerta) reg.alertou = true;
+    return { distintos, alerta };
+  }
+  /** Quantos alvos distintos a origem tocou na janela atual (até o teto). */
+  distintos(origem) {
+    const reg = this.m.get(this._texto(origem, 'origem'));
+    return reg && reg.exp > this.agora() ? reg.alvos.size : 0;
+  }
+  /** Esquece a origem (ex.: depois de um login legítimo, se fizer sentido). */
+  apagar(origem) { this.m.delete(this._texto(origem, 'origem')); }
 }
 
 // req.ip é calculado pelo Express conforme trust proxy; nunca ler XFF bruto.

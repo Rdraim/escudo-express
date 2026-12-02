@@ -4,6 +4,10 @@
   <a href="CHANGELOG.es-AR.md"><img src="assets/support/flag-es-ar.svg" width="36" height="24" alt="Español (Argentina)" title="Español (Argentina)"></a>
 </p>
 
+# 1.4.0 — 2026-12-02
+
+New `maxTamanhoChave` option (default 512) in `Limitador` and `escudo()`: above the cap, the key written to the store becomes its start plus the SHA-256 digest of the whole text. A huge client-supplied identifier does not take proportional memory, and different long keys stay separate. Keys up to 512 characters are written exactly as before. New `DetectorDistintos`, separate from the middleware: `registrar(source, target)` counts how many distinct targets the same source touched in the window and returns `alerta: true` once per window when it reaches `teto`, for the password spraying the per-key limit cannot see. Source and target must be non-empty strings. Memory is bounded in sources and in targets per source, with constant-cost eviction. Invalid values throw `TypeError`. No change to the synchronous store interface.
+
 # 1.3.0 — 2026-11-18
 
 New `prefixo` option on `Limitador` and `escudo()` for instances that share the same store. Without it, a general limit and a tighter one (for example, login) mounted on the same store added up their counts and shared their blocks, so the tighter one arrived already exhausted. With a prefix, keys become `<prefix>|r:<key>` and `<prefix>|b:<key>`; the prefix rejects `:` and an invalid prefix throws `TypeError`. The `''` default keeps the `r:<key>` and `b:<key>` keys and the 1.2.x behavior. When sharing a store between instances, give each one its own prefix. No new persistence and no change to the synchronous store interface.

@@ -23,7 +23,7 @@ npm test
 node tools/check-public-content.mjs
 ```
 
-These imports work from the cloned repository root. To use the module in another project, install a pinned Git tag (v1.3.0) or copy the module while retaining the MIT license. This documentation does not claim an npm registry release.
+These imports work from the cloned repository root. To use the module in another project, install a pinned Git tag (v1.4.0) or copy the module while retaining the MIT license. This documentation does not claim an npm registry release.
 
 ```js
 import { Limitador, escudo } from './src/index.js';
@@ -34,7 +34,7 @@ console.log(limiter.checar('synthetic-key'));
 
 ## API
 
-`Limitador({ janelaMs, maxReq, maxFalhas, bloqueioMs, loja, agora, prefixo })`; `checar`, `registrarFalha`, `estaBloqueada`; `MemoriaTTL({ maxEntradas })`; `escudo({ chave, aoBloquear, aoErro, ...opcoes })`.
+`Limitador({ janelaMs, maxReq, maxFalhas, bloqueioMs, loja, agora, prefixo, maxTamanhoChave })`; `checar`, `registrarFalha`, `estaBloqueada`; `MemoriaTTL({ maxEntradas })`; `escudo({ chave, aoBloquear, aoErro, ...opcoes })`; `DetectorDistintos({ janelaMs, teto, maxOrigens, maxTamanhoChave, agora })` with `registrar`, `distintos`, `apagar`.
 
 Public function and option names remain in Portuguese for compatibility.
 
@@ -46,6 +46,7 @@ Public function and option names remain in Portuguese for compatibility.
 | `bloqueioMs` | `900000` | Block duration, in ms. |
 | `loja` | new `MemoriaTTL()` | Synchronous `{ obter, definir }` store. |
 | `prefixo` | `''` | Separates instances that share the same `loja`. Text without `:`. |
+| `maxTamanhoChave` | `512` | Key length cap; above it, the start plus a SHA-256 digest is stored. |
 | `agora` | `Date.now` | Injectable clock (tests). |
 | `chave(req)` | `req.ip` | `escudo()` only: source identity. |
 | `aoBloquear(req, info)`, `aoErro(error)` | — | `escudo()` only: optional observers. |
@@ -63,6 +64,34 @@ app.post('/login', escudo({ loja, prefixo: 'login', maxReq: 10, maxFalhas: 5 }),
 ```
 
 The `''` default writes the keys `r:<key>` and `b:<key>` exactly as earlier releases did. With a prefix they become `<prefix>|r:<key>` and `<prefix>|b:<key>`; because the prefix rejects `:`, two different prefixes never produce the same key. The `maxEntradas` capacity of a shared store is split among all instances.
+
+## Distinct targets (password spraying)
+
+The per-key limit counts attempts from the SAME key. Someone who tries one common password against many accounts, once each, never exceeds a per-account limit. `DetectorDistintos` counts how many different targets the same source touched in the window and warns when it reaches `teto`:
+
+```js
+import { escudo, DetectorDistintos } from './src/index.js';
+
+const spraying = new DetectorDistintos({ teto: 20, janelaMs: 10 * 60_000 });
+app.post('/login', escudo({ prefixo: 'login', maxReq: 10, maxFalhas: 5 }), async (req, res) => {
+  const account = String(req.body?.email ?? '').trim().toLowerCase();
+  if (await autenticar(account, req.body?.senha)) return entrar(req, res);
+  // Failed attempts only: many people behind the same NAT signing in to their own accounts must not raise an alert.
+  const { alerta } = spraying.registrar(req.ip, account || '-');
+  if (alerta) console.warn('possible spraying', req.ip);
+  res.status(401).end();
+});
+```
+
+`registrar(source, target)` returns `{ distintos, alerta }`; `alerta` is `true` only on the call that reaches the cap, once per window. The response (block, require a second factor, notify the team) is yours to choose. Register failed attempts only, pass the target already normalized and never pass a password as the target. Source and target must be non-empty strings; anything else throws `TypeError`. Defaults: `janelaMs` 600000, `teto` 20, `maxOrigens` 10000.
+
+Memory: up to `maxOrigens` sources with up to `teto` targets each. When full, expired windows go first and then the oldest source, at constant cost per call. The worst case with the defaults is 200,000 targets of up to 556 characters, around 200 MB; for e-mails, `maxTamanhoChave: 254` and a `maxOrigens` sized to your traffic lower that ceiling.
+
+Limit: detection is per source. Someone who changes source on every attempt (many IPs, an IPv6 range, a botnet) never piles targets onto one source. Combine it with a per-account limit and a second factor.
+
+## Key length cap
+
+`maxTamanhoChave` (default 512) limits the length of the key written to the store, so a huge client-supplied identifier (for example a multi-megabyte login e-mail passed through `chave(req)`) does not take proportional memory. Above the cap, the key becomes the first `maxTamanhoChave` characters, `#` and the SHA-256 digest of the whole text (base64url, 43 characters). Different long keys stay separate: nobody can add attempts to someone else's key by sending the same prefix. Keys up to 512 characters are written exactly as before.
 
 ## Behavior and limits
 
@@ -82,6 +111,10 @@ MIT © Rodrigo Rodrigues
 
 Official reference: https://expressjs.com/en/guide/behind-proxies/
 
+
+## Practical use — 1.4.0
+
+Key length cap with a SHA-256 digest and `DetectorDistintos` for spraying, both without external dependencies and with an injectable clock. The runnable example shows the detector: `node examples/uso.mjs`.
 
 ## Practical use — 1.2.0
 
