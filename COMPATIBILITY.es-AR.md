@@ -30,6 +30,10 @@ El consumidor Express debe resolver proxy-addr >=2.0.8 dentro de su rango compat
 
 Opción nueva y opcional. El valor predeterminado `''` graba las mismas claves `r:<clave>` y `b:<clave>` de la 1.2.x, sin migración: los almacenes propios con datos anteriores siguen siendo válidos. Al adoptar `prefixo` en un almacén ya en uso, esa instancia deja de leer los conteos y bloqueos grabados sin prefijo, que vencen por TTL. Un prefijo que no sea texto o que contenga `:` se rechaza con `TypeError` al construir. Las instancias que comparten el mismo almacén necesitan, cada una, su propio prefijo.
 
+## Tope de clave y destinos distintos (1.4.0, 2026-12-02)
+
+`maxTamanhoChave` vale 512 por defecto. Las claves de hasta 512 caracteres se guardan como en la 1.3.x, sin migración; una clave más larga pasa a guardarse como comienzo más resumen SHA-256, y el conteo anterior con la clave entera vence por TTL. El resumen usa `node:crypto`, incluido en Node. `DetectorDistintos` es nuevo y opcional, guarda estado solo en la memoria del proceso y no usa el almacén.
+
 ## Indicadores condicionales
 
 Los badges usan SVG locales generados desde la API oficial de GitHub. Stars

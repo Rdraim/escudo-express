@@ -30,6 +30,10 @@ Express consumers must resolve proxy-addr >=2.0.8 within their compatible range;
 
 New, optional option. The `''` default writes the same `r:<key>` and `b:<key>` keys as 1.2.x, with no migration: custom stores holding older data remain valid. When you adopt `prefixo` on a store already in use, that instance stops reading the counts and blocks written without a prefix, which then expire by TTL. A prefix that is not text or that contains `:` is rejected with `TypeError` at construction. Instances that share the same store each need their own prefix.
 
+## Key cap and distinct targets (1.4.0, 2026-12-02)
+
+`maxTamanhoChave` defaults to 512. Keys up to 512 characters are written as in 1.3.x, with no migration; a longer key is now written as its start plus a SHA-256 digest, and the old count under the full key expires by TTL. The digest uses Node's built-in `node:crypto`. `DetectorDistintos` is new and optional, keeps state only in process memory and does not use the store.
+
 ## Conditional indicators
 
 README badges use local SVGs generated from the official GitHub API. Stars

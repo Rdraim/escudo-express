@@ -23,7 +23,7 @@ npm test
 node tools/check-public-content.mjs
 ```
 
-Las importaciones del ejemplo funcionan desde la raíz del repositorio clonado. Para usar el módulo en otro proyecto, fijá una revisión Git (tag v1.3.0) o copiá el módulo conservando la licencia MIT. Esta documentación no afirma que exista una publicación en el registro npm.
+Las importaciones del ejemplo funcionan desde la raíz del repositorio clonado. Para usar el módulo en otro proyecto, fijá una revisión Git (tag v1.4.0) o copiá el módulo conservando la licencia MIT. Esta documentación no afirma que exista una publicación en el registro npm.
 
 ```js
 import { Limitador, escudo } from './src/index.js';
@@ -34,7 +34,7 @@ console.log(limiter.checar('clave-sintetica'));
 
 ## API
 
-`Limitador({ janelaMs, maxReq, maxFalhas, bloqueioMs, loja, agora, prefixo })`; `checar`, `registrarFalha`, `estaBloqueada`; `MemoriaTTL({ maxEntradas })`; `escudo({ chave, aoBloquear, aoErro, ...opcoes })`.
+`Limitador({ janelaMs, maxReq, maxFalhas, bloqueioMs, loja, agora, prefixo, maxTamanhoChave })`; `checar`, `registrarFalha`, `estaBloqueada`; `MemoriaTTL({ maxEntradas })`; `escudo({ chave, aoBloquear, aoErro, ...opcoes })`; `DetectorDistintos({ janelaMs, teto, maxOrigens, maxTamanhoChave, agora })` con `registrar`, `distintos`, `apagar`.
 
 Los nombres públicos de funciones y opciones se mantienen en portugués por compatibilidad.
 
@@ -46,6 +46,7 @@ Los nombres públicos de funciones y opciones se mantienen en portugués por com
 | `bloqueioMs` | `900000` | Duración del bloqueo, en ms. |
 | `loja` | nueva `MemoriaTTL()` | Almacén síncrono `{ obter, definir }`. |
 | `prefixo` | `''` | Separa instancias que comparten el mismo almacén (`loja`). Texto sin `:`. |
+| `maxTamanhoChave` | `512` | Tope del largo de la clave; por encima, guarda el comienzo más un resumen SHA-256. |
 | `agora` | `Date.now` | Reloj inyectable (pruebas). |
 | `chave(req)` | `req.ip` | Solo en `escudo()`: identidad del origen. |
 | `aoBloquear(req, info)`, `aoErro(error)` | — | Solo en `escudo()`: observadores opcionales. |
@@ -64,6 +65,34 @@ app.post('/login', escudo({ loja, prefixo: 'login', maxReq: 10, maxFalhas: 5 }),
 
 El valor predeterminado `''` graba las claves `r:<clave>` y `b:<clave>` igual que en las versiones anteriores. Con prefijo pasan a ser `<prefijo>|r:<clave>` y `<prefijo>|b:<clave>`; como el prefijo no admite `:`, dos prefijos distintos nunca generan la misma clave. La capacidad `maxEntradas` de un almacén compartido se reparte entre todas las instancias.
 
+## Destinos distintos (password spraying)
+
+El límite por clave cuenta intentos de la MISMA clave. Quien prueba una contraseña común en muchas cuentas, una vez en cada una, no supera ningún límite por cuenta. `DetectorDistintos` cuenta cuántos destinos diferentes tocó el mismo origen en la ventana y avisa al llegar al `teto`:
+
+```js
+import { escudo, DetectorDistintos } from './src/index.js';
+
+const spraying = new DetectorDistintos({ teto: 20, janelaMs: 10 * 60_000 });
+app.post('/login', escudo({ prefixo: 'login', maxReq: 10, maxFalhas: 5 }), async (req, res) => {
+  const cuenta = String(req.body?.email ?? '').trim().toLowerCase();
+  if (await autenticar(cuenta, req.body?.senha)) return entrar(req, res);
+  // Solo el intento fallido: muchas personas detrás del mismo NAT entrando a sus propias cuentas no deben generar alerta.
+  const { alerta } = spraying.registrar(req.ip, cuenta || '-');
+  if (alerta) console.warn('posible spraying', req.ip);
+  res.status(401).end();
+});
+```
+
+`registrar(origen, destino)` devuelve `{ distintos, alerta }`; `alerta` es `true` solo en la llamada que llega al tope, una vez por ventana. La respuesta (bloquear, pedir segundo factor, avisar al equipo) la elegís vos. Registrá solo los intentos fallidos, pasá el destino ya normalizado y nunca pases una contraseña como destino. Origen y destino tienen que ser texto no vacío; si no, se genera `TypeError`. Valores por defecto: `janelaMs` 600000, `teto` 20, `maxOrigens` 10000.
+
+Memoria: hasta `maxOrigens` orígenes con hasta `teto` destinos cada uno. Lleno, salen primero las ventanas vencidas y después el origen más antiguo, con costo constante por llamada. El peor caso con los valores por defecto son 200 000 destinos de hasta 556 caracteres, unos 200 MB; para e-mails, `maxTamanhoChave: 254` y un `maxOrigens` del tamaño de tu tráfico bajan ese tope.
+
+Límite: la detección es por origen. Quien cambia de origen en cada intento (muchas IP, un rango IPv6, una botnet) no acumula destinos en un solo origen. Combinalo con un límite por cuenta y un segundo factor.
+
+## Tope del largo de la clave
+
+`maxTamanhoChave` (por defecto 512) limita el largo de la clave guardada en el almacén, para que un identificador enorme enviado por el cliente (por ejemplo, un e-mail de login de varios megabytes pasado por `chave(req)`) no ocupe memoria proporcional. Por encima del tope, la clave pasa a ser los primeros `maxTamanhoChave` caracteres, `#` y el resumen SHA-256 del texto entero (base64url, 43 caracteres). Las claves largas distintas siguen separadas: nadie suma intentos en la clave de otra persona mandando el mismo comienzo. Las claves de hasta 512 caracteres se guardan exactamente como antes.
+
 ## Comportamiento y límites
 
 Bloquea al SUPERAR `maxReq` o `maxFalhas` (intento N+1); las solicitudes no extienden la ventana. Las respuestas 401/403/404/429 son señales, no prueba de un ataque. Usa `req.ip` calculada por Express o la dirección del socket, sin leer directamente `X-Forwarded-For`. Configurá los proxies de confianza según tu topología. La memoria síncrona admite hasta 10000 entradas y genera un error al agotarse, sin eliminar bloqueos activos. El middleware responde 503 si falla la comprobación e informa mediante `aoErro(error)` opcional; también captura errores tardíos del contador de respuestas. Supervisá la capacidad. No incluye adaptador Redis, atomicidad distribuida ni protección entre procesos. No admite almacenes basados en Promises. Reiniciar borra los límites.
@@ -71,6 +100,10 @@ Bloquea al SUPERAR `maxReq` o `maxFalhas` (intento N+1); las solicitudes no exti
 ## Seguridad y compatibilidad
 
 Sin confianza directa en cabeceras de proxy, con ventanas fijas y memoria limitada.
+
+## Uso práctico — 1.4.0
+
+Tope del largo de la clave con resumen SHA-256 y `DetectorDistintos` para spraying, los dos sin dependencias externas y con reloj inyectable. El ejemplo ejecutable muestra el detector: `node examples/uso.mjs`.
 
 ## Uso práctico — 1.2.0
 

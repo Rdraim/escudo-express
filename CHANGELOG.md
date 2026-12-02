@@ -4,6 +4,10 @@
   <a href="CHANGELOG.es-AR.md"><img src="assets/support/flag-es-ar.svg" width="36" height="24" alt="Español (Argentina)" title="Español (Argentina)"></a>
 </p>
 
+# 1.4.0 — 2026-12-02
+
+Nova opção `maxTamanhoChave` (padrão 512) em `Limitador` e `escudo()`: acima do teto, a chave gravada na loja vira o começo mais o resumo SHA-256 do texto inteiro. Um identificador enorme vindo do cliente não ocupa memória proporcional, e chaves longas diferentes continuam separadas. Chaves de até 512 caracteres gravam exatamente como antes. Novo `DetectorDistintos`, à parte do middleware: `registrar(origem, alvo)` conta quantos alvos distintos a mesma origem tocou na janela e devolve `alerta: true` uma vez por janela ao atingir o `teto`, para o password spraying que o limite por chave não vê. Origem e alvo precisam ser texto não vazio. Memória limitada em origens e em alvos por origem, com descarte de custo constante. Valor inválido gera `TypeError`. Sem mudança na interface síncrona da loja.
+
 # 1.3.0 — 2026-11-18
 
 Nova opção `prefixo` em `Limitador` e `escudo()`, para instâncias que compartilham a mesma loja. Sem ela, um limite geral e um mais apertado (ex.: login) montados sobre a mesma loja somavam contagens e dividiam bloqueios, e o apertado já chegava estourado. Com prefixo, as chaves viram `<prefixo>|r:<chave>` e `<prefixo>|b:<chave>`; o prefixo não aceita `:` e prefixo inválido gera `TypeError`. O padrão `''` mantém as chaves `r:<chave>` e `b:<chave>` e o comportamento da 1.2.x. Ao compartilhar uma loja entre instâncias, dê a cada uma um prefixo próprio. Sem persistência nova nem mudança na interface síncrona da loja.

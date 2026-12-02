@@ -30,6 +30,10 @@ O consumidor Express deve resolver proxy-addr >=2.0.8 dentro da sua faixa compat
 
 Opção nova e opcional. O padrão `''` grava as mesmas chaves `r:<chave>` e `b:<chave>` da 1.2.x, sem migração: lojas próprias com dados antigos continuam válidas. Ao adotar `prefixo` numa loja já em uso, aquela instância deixa de ler as contagens e bloqueios gravados sem prefixo, que expiram pelo TTL. Prefixo que não seja texto ou que contenha `:` é recusado com `TypeError` na construção. Instâncias que compartilham a mesma loja precisam, cada uma, de um prefixo próprio.
 
+## Teto da chave e alvos distintos (1.4.0, 2026-12-02)
+
+`maxTamanhoChave` tem padrão 512. Chaves de até 512 caracteres gravam como na 1.3.x, sem migração; uma chave maior passa a ser gravada como começo mais resumo SHA-256, e a contagem antiga com a chave inteira expira pelo TTL. O resumo usa `node:crypto`, do próprio Node. `DetectorDistintos` é novo e opcional, guarda estado só em memória do processo e não usa a loja.
+
 ## Indicadores condicionais
 
 O README usa SVGs locais gerados a partir da API oficial do GitHub. Stars e
